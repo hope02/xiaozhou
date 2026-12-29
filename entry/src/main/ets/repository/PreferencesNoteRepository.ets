@@ -7,21 +7,6 @@ const STORE_NAME: string = 'xiaozhou_notes';
 const SNAPSHOT_KEY: string = 'note_snapshot';
 const SCHEMA_VERSION: number = 1;
 
-/** ArkTS 严格模式下用于 flush 兼容的显式类型（避免 any/unknown 与 call signature） */
-class ThenableVoid {
-  then(_onFulfilled: () => void, _onRejected?: (e: Object) => void): void {
-  }
-}
-
-interface PreferencesFlushCompat {
-  flushSync?: () => void;
-  /**
-   * SDK 形态不一：可能是 flush(): Promise-like，也可能是 flush(cb)
-   * 这里用 Function 做最小约束，避免 call signature interface 触发 arkts-no-call-signatures。
-   */
-  flush?: Function;
-}
-
 export class NOTE_FOLDER_IDS {
   static readonly root: string = 'note_folder_root';
   static readonly personal: string = 'note_folder_personal';
@@ -436,54 +421,11 @@ export class PreferencesNoteRepository implements NoteRepository {
       throw new Error(`笔记序列化失败：${e}`);
     }
     this.dataPreferences.putSync(SNAPSHOT_KEY, payload);
-    const prefsCompat: PreferencesFlushCompat = this.dataPreferences as Object as PreferencesFlushCompat;
-
-    // Prefer sync flush when available to avoid read-after-write races across pages.
-    if (typeof prefsCompat.flushSync === 'function') {
-      try {
-        prefsCompat.flushSync();
-        return;
-      } catch (e) {
-        console.error('flushSync failed:', e);
-        throw new Error(`数据持久化失败：${e}`);
-      }
-    }
-
-    // flush() may be Promise-based or callback-based depending on SDK.
-    if (typeof prefsCompat.flush !== 'function') {
-      console.warn('flush method not available, data may not be persisted');
-      return;
-    }
-
-    // Try promise-style (flush(): ThenableVoid)
     try {
-      const r = (prefsCompat.flush as () => void | ThenableVoid)();
-      if (r && typeof (r as ThenableVoid).then === 'function') {
-        await new Promise<void>((resolve, reject) => {
-          (r as ThenableVoid).then(() => resolve(), (e: Object) => reject(e));
-        });
-        return;
-      }
-    } catch (_) {
-      // ignore: might be callback-style
+      await this.dataPreferences.flush();
+    } catch (e) {
+      console.error('flush failed:', e);
+      throw new Error(`数据持久化失败：${e}`);
     }
-
-    // callback-style (flush(cb))
-    await new Promise<void>((resolve, reject) => {
-      try {
-        (prefsCompat.flush as Function)((err?: Object) => {
-          if (err !== undefined && err !== null) {
-            console.error('flush callback error:', err);
-            reject(new Error(`数据持久化失败：${err}`));
-          } else {
-            resolve();
-          }
-        });
-      } catch (e) {
-        // If flush doesn't accept callback either, can't await reliably.
-        console.error('flush method call failed:', e);
-        reject(new Error(`数据持久化失败：${e}`));
-      }
-    });
   }
 }

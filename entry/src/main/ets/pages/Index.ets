@@ -1381,24 +1381,22 @@ struct Index {
             }
           });
 
-          task.on('complete', () => {
+          task.on('complete', async () => {
             // 下载完成，复制到用户选择的位置
             try {
-              const srcFile = fs.openSync(tempPath, fs.OpenMode.READ_ONLY);
-              const destFile = fs.openSync(saveUri, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-              const bufSize = 4096;
-              let readLen = -1;
-              while (readLen !== 0) {
-                const buf = new ArrayBuffer(bufSize);
-                readLen = fs.readSync(srcFile.fd, buf);
-                if (readLen > 0) {
-                  fs.writeSync(destFile.fd, buf, { length: readLen });
+              const srcFile: fs.File = await fs.open(tempPath, fs.OpenMode.READ_ONLY);
+              try {
+                const destFile: fs.File = await fs.open(saveUri, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+                try {
+                  await fs.copyFile(srcFile.fd, destFile.fd);
+                } finally {
+                  await fs.close(destFile);
                 }
+              } finally {
+                await fs.close(srcFile);
               }
-              fs.closeSync(srcFile);
-              fs.closeSync(destFile);
               // 删除临时文件
-              try { fs.unlinkSync(tempPath); } catch (_) {}
+              try { await fs.unlink(tempPath); } catch (_) {}
             } catch (e) {
               // 复制失败，但临时文件仍然可用
             }
