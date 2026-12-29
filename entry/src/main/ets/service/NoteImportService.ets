@@ -72,23 +72,25 @@ export class NoteImportService {
 
   async importTxt(uri: string, originalFileName: string): Promise<ImportResult> {
     this.emitProgress('reading', 0, '正在读取文件...');
-    const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    const stat = fs.statSync(uri);
-    const fileSize = stat.size;
+    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let content: string;
+    try {
+      const stat: fs.Stat = await fs.stat(file.fd);
+      const fileSize: number = stat.size;
+      if (fileSize > MAX_FILE_SIZE) {
+        throw new Error('文件过大，请导入小于20MB的文件');
+      }
 
-    if (fileSize > MAX_FILE_SIZE) {
-      fs.closeSync(file);
-      throw new Error('文件过大，请导入小于20MB的文件');
+      // Read first bytes to detect encoding
+      const headBuf: ArrayBuffer = new ArrayBuffer(4096);
+      const bytesRead: number = await fs.read(file.fd, headBuf, { offset: 0, length: Math.min(4096, fileSize) });
+      const encoding: string = this.detectEncoding(new Uint8Array(headBuf, 0, bytesRead));
+
+      this.emitProgress('reading', 30, '正在读取全文...');
+      content = await this.readTextFile(file.fd, fileSize, encoding);
+    } finally {
+      await fs.close(file);
     }
-
-    // Read first bytes to detect encoding
-    const headBuf = new ArrayBuffer(4096);
-    const bytesRead = fs.readSync(file.fd, headBuf, { offset: 0, length: Math.min(4096, fileSize) });
-    const encoding = this.detectEncoding(new Uint8Array(headBuf, 0, bytesRead));
-
-    this.emitProgress('reading', 30, '正在读取全文...');
-    const content = await this.readTextFile(file.fd, fileSize, encoding);
-    fs.closeSync(file);
 
     this.emitProgress('parsing', 60, '正在解析章节...');
     const chapters = this.splitChapters(content);
@@ -185,11 +187,12 @@ export class NoteImportService {
     while (offset < fileSize) {
       const chunkSize = Math.min(CHUNK_SIZE, fileSize - offset);
       const buf = new ArrayBuffer(chunkSize);
-      fs.readSync(fd, buf, { offset: offset, length: chunkSize });
+      const bytesRead: number = await fs.read(fd, buf, { offset: offset, length: chunkSize });
+      if (bytesRead === 0) break;
       const textDecoder = new util.TextDecoder('utf-8', { ignoreBOM: false });
-      const text = textDecoder.decode(new Uint8Array(buf), { stream: false });
+      const text = textDecoder.decode(new Uint8Array(buf, 0, bytesRead), { stream: false });
       chunks.push(text);
-      offset += chunkSize;
+      offset += bytesRead;
       const percent = Math.min(Math.floor((offset / fileSize) * 30) + 30, 60);
       this.emitProgress('reading', percent, '正在读取...');
     }
